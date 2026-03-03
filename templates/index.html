@@ -18,11 +18,7 @@
             border-radius: 12px;
             box-shadow: 0 5px 20px rgba(0,0,0,0.1);
             text-align: center;
-            width: 450px;
-        }
-
-        h2 {
-            margin-bottom: 10px;
+            width: 500px;
         }
 
         .drop-area {
@@ -34,10 +30,6 @@
             background: #f9fbff;
         }
 
-        .drop-area.dragover {
-            background: #e6f0ff;
-        }
-
         button {
             background: #2b7cff;
             color: white;
@@ -47,148 +39,98 @@
             cursor: pointer;
         }
 
-        button:disabled {
-            background: #999;
-        }
-
         .spinner {
             display: none;
             margin-top: 15px;
         }
 
-        .file-list {
-            margin-top: 10px;
-            font-size: 14px;
-            text-align: left;
+        .result-box {
+            margin-top: 20px;
+            padding: 15px;
+            background: #f1f7ff;
+            border-radius: 8px;
         }
     </style>
 </head>
 <body>
-    <div class="card">
-        <h2>Smart Bank Statement Converter</h2>
-        <p>Convert PDF bank statements into Excel for Tally & Accounting</p>
+<div class="card">
+    <h2>Smart Bank Statement Converter</h2>
+    <p>Convert PDF bank statements into Excel for Tally & Accounting</p>
 
-        <!-- ❌ Removed action/method (no normal submit anymore) -->
-        <form id="uploadForm">
-
-            <div class="drop-area" id="dropArea">
-                Drag & Drop PDF files here<br><br>
-                or Click to Select
-                <input type="file" name="files" id="fileInput" multiple hidden accept=".pdf" required />
-            </div>
-
-            <div class="file-list" id="fileList"></div>
-
-            <br>
-            <button type="submit" id="convertBtn">Convert to Excel</button>
-        </form>
-
-        <div class="spinner" id="spinner">
-            ⏳ Converting... Please wait
+    <form id="uploadForm">
+        <div class="drop-area" onclick="fileInput.click()">
+            Click to Select PDF
+            <input type="file" id="fileInput" accept=".pdf" hidden required />
         </div>
 
-        <br><br>
-        <div style="font-size:12px;color:#888;">
-            Secure • Files Auto Deleted • No Data Stored
-        </div>
+        <button type="submit">Convert</button>
+    </form>
 
-        <br>
-        <a href="/privacy" style="font-size:12px;">Privacy Policy</a>
+    <div class="spinner" id="spinner">
+        ⏳ Processing...
     </div>
 
-    <script>
-        const dropArea = document.getElementById("dropArea");
-        const fileInput = document.getElementById("fileInput");
-        const fileList = document.getElementById("fileList");
-        const spinner = document.getElementById("spinner");
-        const button = document.getElementById("convertBtn");
-        const form = document.getElementById("uploadForm");
+    <div id="result"></div>
 
-        dropArea.addEventListener("click", () => fileInput.click());
+    <br><br>
+    <div style="font-size:12px;color:#888;">
+        Secure • Files Auto Deleted • No Data Stored
+    </div>
+</div>
 
-        dropArea.addEventListener("dragover", (e) => {
-            e.preventDefault();
-            dropArea.classList.add("dragover");
+<script>
+const form = document.getElementById("uploadForm");
+const fileInput = document.getElementById("fileInput");
+const spinner = document.getElementById("spinner");
+const resultDiv = document.getElementById("result");
+
+form.addEventListener("submit", async function(e) {
+    e.preventDefault();
+
+    if (!fileInput.files.length) {
+        alert("Please select a file.");
+        return;
+    }
+
+    spinner.style.display = "block";
+    resultDiv.innerHTML = "";
+
+    const formData = new FormData();
+    formData.append("files", fileInput.files[0]);
+
+    try {
+        const response = await fetch("/convert", {
+            method: "POST",
+            body: formData
         });
 
-        dropArea.addEventListener("dragleave", () => {
-            dropArea.classList.remove("dragover");
-        });
+        const data = await response.json();
 
-        dropArea.addEventListener("drop", (e) => {
-            e.preventDefault();
-            dropArea.classList.remove("dragover");
-            fileInput.files = e.dataTransfer.files;
-            showFiles();
-        });
-
-        fileInput.addEventListener("change", showFiles);
-
-        function showFiles() {
-            fileList.innerHTML = "";
-            for (let i = 0; i < fileInput.files.length; i++) {
-                fileList.innerHTML += "• " + fileInput.files[i].name + "<br>";
-            }
+        if (data.error) {
+            resultDiv.innerHTML = `<div style="color:red;">${data.error}</div>`;
+        } else {
+            resultDiv.innerHTML = `
+                <div class="result-box">
+                    <b>Detected Bank:</b> ${data.bank}<br>
+                    <b>Transactions Extracted:</b> ${data.transactions}<br>
+                    <b>Confidence Score:</b> ${data.confidence}<br><br>
+                    <button onclick="downloadFile('${data.download_file}')">
+                        Download Excel
+                    </button>
+                </div>
+            `;
         }
 
-        // ✅ AJAX Upload (No Page Refresh)
-        form.addEventListener("submit", async function(e) {
-            e.preventDefault();
+    } catch (err) {
+        resultDiv.innerHTML = "<div style='color:red;'>Conversion failed.</div>";
+    }
 
-            if (fileInput.files.length === 0) {
-                alert("Please select a PDF file.");
-                return;
-            }
+    spinner.style.display = "none";
+});
 
-            spinner.style.display = "block";
-            button.disabled = true;
-
-            const formData = new FormData();
-            for (let file of fileInput.files) {
-                formData.append("files", file);
-            }
-
-            try {
-                const response = await fetch("/convert", {
-                    method: "POST",
-                    body: formData
-                });
-
-                if (!response.ok) {
-                    throw new Error("Conversion failed.");
-                }
-
-                const blob = await response.blob();
-                const url = window.URL.createObjectURL(blob);
-
-                const a = document.createElement("a");
-                a.href = url;
-
-                const disposition = response.headers.get("Content-Disposition");
-                let filename = "converted.xlsx";
-
-                if (disposition && disposition.includes("filename=")) {
-                    filename = disposition.split("filename=")[1].replace(/"/g, "");
-                }
-
-                a.download = filename;
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-
-                window.URL.revokeObjectURL(url);
-
-                // ✅ Reset form
-                form.reset();
-                fileList.innerHTML = "";
-
-            } catch (error) {
-                alert("Error during conversion.");
-            }
-
-            spinner.style.display = "none";
-            button.disabled = false;
-        });
-    </script>
+function downloadFile(filename) {
+    window.location.href = "/download/" + filename;
+}
+</script>
 </body>
 </html>

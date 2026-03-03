@@ -1,5 +1,5 @@
 from fastapi import FastAPI, UploadFile, File, Request, BackgroundTasks
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from typing import List
 import shutil
@@ -10,13 +10,9 @@ import zipfile
 from parser_engine import process_pdf
 
 app = FastAPI()
-
 templates = Jinja2Templates(directory="templates")
 
 
-# -------------------------
-# Home Page
-# -------------------------
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
     return templates.TemplateResponse("index.html", {"request": request})
@@ -31,119 +27,89 @@ async def privacy():
             We do not store uploaded bank statements.
             Files are processed temporarily and deleted immediately after conversion.
         </p>
-        <p>
-            No data is saved on our servers.
-        </p>
+        <p>No data is saved on our servers.</p>
         <a href="/">Back</a>
     </div>
     """
 
 
-# -------------------------
-# Convert Route (Production Safe)
-# -------------------------
 @app.post("/convert")
 async def convert_pdf(
     background_tasks: BackgroundTasks,
     files: List[UploadFile] = File(...)
 ):
 
-    temp_pdfs = []
-    temp_outputs = []
-    zip_name = None
+    temp_files = []
 
     try:
+        if len(files) != 1:
+            raise Exception("Metadata preview works for single file only.")
 
-        output_files = []
+        file = files[0]
 
-        for file in files:
+        if not file.filename.lower().endswith(".pdf"):
+            raise Exception("Only PDF files are allowed.")
 
-            # Validate file type
-            if not file.filename.lower().endswith(".pdf"):
-                raise Exception("Only PDF files are allowed.")
+        contents = await file.read()
+        if len(contents) > 10 * 1024 * 1024:
+            raise Exception("File too large. Maximum size allowed is 10MB.")
 
-            # Validate file size (max 10MB)
-            contents = await file.read()
-            if len(contents) > 10 * 1024 * 1024:
-                raise Exception("File too large. Maximum size allowed is 10MB.")
+        file.file.seek(0)
 
-            file.file.seek(0)
+        base_name = os.path.splitext(file.filename)[0]
 
-            original_filename = file.filename
-            base_name = os.path.splitext(original_filename)[0]
+        temp_pdf = f"temp_{uuid.uuid4()}.pdf"
+        temp_output = f"{base_name}_{uuid.uuid4()}.xlsx"
 
-            temp_pdf = f"temp_{uuid.uuid4()}.pdf"
-            temp_output = f"temp_{uuid.uuid4()}.xlsx"
+        with open(temp_pdf, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
 
-            # Save uploaded PDF
-            with open(temp_pdf, "wb") as buffer:
-                shutil.copyfileobj(file.file, buffer)
+        temp_files.append(temp_pdf)
 
-            temp_pdfs.append(temp_pdf)
+        result = process_pdf(temp_pdf)
 
-            # Process PDF
-            df = process_pdf(temp_pdf)
-            df.to_excel(temp_output, index=False)
+        df = result["df"]
+        bank_name = result["bank"]
+        confidence = result["confidence"]
+        transaction_count = len(df)
 
-            temp_outputs.append(temp_output)
-            output_files.append((temp_output, f"{base_name}.xlsx"))
+        df.to_excel(temp_output, index=False)
+        temp_files.append(temp_output)
 
-        # -----------------------------
-        # SINGLE FILE → Direct Excel
-        # -----------------------------
-        if len(output_files) == 1:
-
-            temp_output, download_name = output_files[0]
-
-            # Delete after response is sent
-            background_tasks.add_task(os.remove, temp_output)
-            background_tasks.add_task(os.remove, temp_pdfs[0])
-
-            return FileResponse(
-                path=temp_output,
-                media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                filename=download_name
-            )
-
-        # -----------------------------
-        # MULTIPLE FILES → ZIP
-        # -----------------------------
-        zip_name = f"converted_{uuid.uuid4()}.zip"
-
-        with zipfile.ZipFile(zip_name, "w") as zipf:
-            for temp_output, download_name in output_files:
-                zipf.write(temp_output, download_name)
-
-        # Schedule cleanup
-        for temp_output in temp_outputs:
-            background_tasks.add_task(os.remove, temp_output)
-
-        for temp_pdf in temp_pdfs:
-            background_tasks.add_task(os.remove, temp_pdf)
-
-        background_tasks.add_task(os.remove, zip_name)
-
-        return FileResponse(
-            path=zip_name,
-            media_type="application/zip",
-            filename="converted_statements.zip"
-        )
+        return JSONResponse({
+            "bank": bank_name,
+            "transactions": transaction_count,
+            "confidence": f"{round(confidence * 100)}%",
+            "download_file": temp_output
+        })
 
     except Exception as e:
 
-        # 🔥 Immediate cleanup on failure
-        for path in temp_pdfs + temp_outputs:
+        for path in temp_files:
             if os.path.exists(path):
                 os.remove(path)
 
-        if zip_name and os.path.exists(zip_name):
-            os.remove(zip_name)
-
-        return HTMLResponse(
-            content=f"<h3 style='color:red;text-align:center;'>Error: {str(e)}</h3><br><div style='text-align:center;'><a href='/'>Go Back</a></div>",
-            status_code=500
+        return JSONResponse(
+            {"error": str(e)},
+            status_code=400
         )
-        
+
+
+@app.get("/download/{filename}")
+async def download_file(filename: str, background_tasks: BackgroundTasks):
+
+    if not os.path.exists(filename):
+        return HTMLResponse("<h3>File not found</h3>", status_code=404)
+
+    background_tasks.add_task(os.remove, filename)
+
+    return FileResponse(
+        path=filename,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename=filename
+    )
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("app:app", host="0.0.0.0", port=8000)
