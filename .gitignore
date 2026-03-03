@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.env
+temp_*.pdf
+temp_*.xlsx
+converted_*.zip
